@@ -1173,7 +1173,7 @@ func cmdMount(e *env, _ *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(e.stderr, "mounted %s on %s (read-only snapshot; mount again to see later commits); Ctrl-C or umount ends it\n", args[0], args[1])
+	fmt.Fprintf(e.stderr, "mounted %s on %s (read-only snapshot of generation %d; mount again to see later commits); Ctrl-C or umount ends it\n", args[0], args[1], srv.Generation())
 	done := make(chan struct{})
 	go func() {
 		select {

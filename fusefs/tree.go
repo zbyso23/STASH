@@ -17,10 +17,16 @@ import (
 // other objects ("a" and "a/b"), the directory wins and the object is
 // counted as shadowed (it stays readable with stash get).
 //
-// Nothing per path is held in memory: directories are listed on demand
-// from the sorted state (SPEC §16.1), and a lookup is a state lookup. Only
-// the totals for statfs and the shadowed count are computed once, by one
-// streaming walk at mount.
+// Nothing per live path is held in memory: directories are listed on
+// demand from the sorted state (SPEC §16.1), and a lookup is a state
+// lookup. Only the totals for statfs and the shadowed count are computed
+// once, by one streaming walk at mount.
+//
+// UNRECOVERABLE paths (SPEC §13.9, SPEC_ADDON A6.3) are listed in their
+// directory, so that a loss is not taken for a deletion, and make their
+// parent directories exist; looking one up fails with EIO (Stat returns
+// ErrUnrecoverable), never ENOENT. Their paths are held sorted in memory:
+// a standing marker exists only until the path is written or deleted.
 type snapshot struct {
 	r        *stash.Reader
 	at       time.Time
@@ -28,6 +34,7 @@ type snapshot struct {
 	nshadow  int
 	bytes    int64
 	files    int64
+	lost     []string // UNRECOVERABLE paths, sorted bytewise
 
 	refs    atomic.Int64 // 1 while current, +1 per open file
 	closeMu sync.Once
@@ -71,7 +78,20 @@ func newSnapshot(r *stash.Reader) (*snapshot, error) {
 		return nil, err
 	}
 	sort.Strings(s.shadowed)
+	err = r.Unrecoverable(func(u stash.UnrecoverableError) bool {
+		s.lost = append(s.lost, u.Path)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(s.lost)
 	return s, nil
+}
+
+// lostFrom returns the index of the first UNRECOVERABLE path >= p.
+func (s *snapshot) lostFrom(p string) int {
+	return sort.SearchStrings(s.lost, p)
 }
 
 func join(dir, name string) string {
@@ -88,9 +108,13 @@ func prefixOf(dir string) string {
 	return dir + "/"
 }
 
-// isDir reports whether p is a directory: the root, or a prefix of a path.
+// isDir reports whether p is a directory: the root, or a prefix of a live
+// or an UNRECOVERABLE path.
 func (s *snapshot) isDir(p string) (bool, error) {
 	if p == "" {
+		return true, nil
+	}
+	if i := s.lostFrom(p + "/"); i < len(s.lost) && strings.HasPrefix(s.lost[i], p+"/") {
 		return true, nil
 	}
 	found := false
@@ -153,6 +177,20 @@ func (s *snapshot) children(dir string) ([]child, error) {
 			break
 		}
 		start = next
+	}
+	// UNRECOVERABLE paths are listed too (SPEC_ADDON A6.3)
+	for i := s.lostFrom(pfx); i < len(s.lost) && strings.HasPrefix(s.lost[i], pfx); i++ {
+		rest := s.lost[i][len(pfx):]
+		name, isDir := rest, false
+		if j := strings.IndexByte(rest, '/'); j >= 0 {
+			name, isDir = rest[:j], true
+		}
+		if j, ok := at[name]; ok {
+			out[j].isDir = out[j].isDir || isDir
+		} else {
+			at[name] = len(out)
+			out = append(out, child{name: name, isDir: isDir})
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out, nil

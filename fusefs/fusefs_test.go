@@ -278,3 +278,74 @@ func TestMountParityRepair(t *testing.T) {
 		t.Fatalf("repaired read: %v", err)
 	}
 }
+
+// An UNRECOVERABLE path (an emergency prune gave its version up) is listed
+// in its directory and makes the directory exist; looking it up, reading or
+// stat-ing it fails with EIO, never ENOENT (SPEC §13.9, SPEC_ADDON A6.3).
+func TestMountUnrecoverable(t *testing.T) {
+	d := rnd(7, 200000)
+	dir := create(t, stash.CreateOptions{Blobs: 1, MaxFrameSize: 64 << 10}, stash.Options{}, map[string][]byte{"lost/deep/b": d})
+	blob := filepath.Join(dir, "generation-0000000000000000", "frames", "blob-00.stash")
+	fh, _ := os.OpenFile(blob, os.O_RDWR, 0)
+	fh.WriteAt([]byte("XXXXXXXX"), 4096+100000)
+	fh.Close()
+	a, err := stash.Open(dir, stash.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := rnd(8, 3000)
+	if _, err := a.Put("keep/a", keep); err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.Compact(context.Background(), stash.CompactOptions{})
+	var be *stash.GCBlockedError
+	if !errors.As(err, &be) {
+		t.Fatalf("compaction not GC-blocked: %v", err)
+	}
+	ep := &stash.EmergencyPrune{Operator: "ops@test", Reason: "test", ExpectLostExtents: be.Extents}
+	if _, err := a.Compact(context.Background(), stash.CompactOptions{EmergencyPrune: ep}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	s, mnt := mount(t, dir, Options{Log: func(l string) { logs = append(logs, l) }})
+	if got := s.Unrecoverable(); len(got) != 1 || got[0] != "lost/deep/b" {
+		t.Fatalf("unrecoverable: %v", got)
+	}
+	if len(logs) != 1 || logs[0] != "1 paths are UNRECOVERABLE (stash ls -pruned): listed, but reading them fails with EIO" {
+		t.Fatalf("notice: %q", logs)
+	}
+	names := func(p string) []string {
+		es, err := os.ReadDir(p)
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		var out []string
+		for _, e := range es {
+			out = append(out, e.Name()+map[bool]string{true: "/", false: ""}[e.IsDir()])
+		}
+		return out
+	}
+	if got := strings.Join(names(mnt), " "); got != "keep/ lost/" {
+		t.Fatalf("root: %s", got)
+	}
+	if got := strings.Join(names(filepath.Join(mnt, "lost", "deep")), " "); got != "b" {
+		t.Fatalf("lost/deep: %s", got)
+	}
+	for _, op := range []func(string) error{
+		func(p string) error { _, err := os.Stat(p); return err },
+		func(p string) error { _, err := os.ReadFile(p); return err },
+	} {
+		if err := op(filepath.Join(mnt, "lost", "deep", "b")); !errors.Is(err, syscall.EIO) {
+			t.Fatalf("UNRECOVERABLE path: %v, want EIO", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(mnt, "lost", "other")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("absent path: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(mnt, "keep", "a")); err != nil || !bytes.Equal(got, keep) {
+		t.Fatalf("live object: %v", err)
+	}
+}

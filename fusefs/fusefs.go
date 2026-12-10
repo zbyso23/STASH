@@ -75,6 +75,9 @@ func Mount(dir, mountpoint string, o Options) (*Server, error) {
 	rt := &root{archive: dir, opt: o, snap: s, inos: map[string]uint64{}, next: 2}
 	rt.dirNode.root = rt
 	rt.logShadowed(s)
+	if o.Log != nil && len(s.lost) > 0 {
+		o.Log(fmt.Sprintf("%d paths are UNRECOVERABLE (stash ls -pruned): listed, but reading them fails with EIO", len(s.lost)))
+	}
 	timeout := time.Hour // the snapshot never changes
 	srv, err := fs.Mount(mountpoint, rt, &fs.Options{
 		EntryTimeout: &timeout, AttrTimeout: &timeout, NegativeTimeout: &timeout,
@@ -137,6 +140,27 @@ func (s *Server) ShadowedCount() int {
 	}
 	defer snap.release()
 	return snap.nshadow
+}
+
+// Unrecoverable returns the UNRECOVERABLE paths of the current snapshot
+// (listed in the tree; reading them fails with EIO, SPEC_ADDON A6.3).
+func (s *Server) Unrecoverable() []string {
+	snap := s.root.current()
+	if snap == nil {
+		return nil
+	}
+	defer snap.release()
+	return append([]string(nil), snap.lost...)
+}
+
+// Generation returns the generation the mount pinned.
+func (s *Server) Generation() uint64 {
+	snap := s.root.current()
+	if snap == nil {
+		return 0
+	}
+	defer snap.release()
+	return snap.r.Generation()
 }
 
 func (rt *root) logShadowed(s *snapshot) {
@@ -379,7 +403,8 @@ func (h *handle) Release(ctx context.Context) syscall.Errno {
 	return 0
 }
 
-// errno maps archive errors: damaged or missing committed data is EIO.
+// errno maps archive errors: damaged or missing committed data is EIO, and
+// so is an UNRECOVERABLE path (ErrUnrecoverable is not ErrNotFound).
 func errno(err error) syscall.Errno {
 	switch {
 	case errors.Is(err, stash.ErrNotFound):
