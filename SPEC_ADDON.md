@@ -9,16 +9,16 @@ conformance to SPEC + SPEC_ADDON MUST follow it.
 Key words MUST, SHOULD, MAY as in SPEC.md. Byte orders are stated per field.
 
 Status of each part: **A1–A3** fixed by decision of 2026-12-05 (format of
-the Go reference adopted, plus the `DROPPED` destination of A1.4, Go patch
-0001); **A4** fixed by SPEC §13.1.1 (one mechanism for all implementations);
-**A5** fixed by decision of 2026-12-05 (DEGRADED groups that are rewritten
-are `REGROUPED`, A1.4, Go patch 0002). **A6** and **A7** written down
-2026-12-10 from the STASH-RS traceability (docs/SPEC_TRACE_P5.md) and Go
-patches 0003–0005; the text of A6/A7 was reconstructed and is to be
-confirmed against STASH-RS.
+the Go reference adopted, plus the `DROPPED` destination of A1.4, for which a
+patch to the Go reference exists: patches/go/0001-prune-dropped-groups.patch);
+**A4** fixed by SPEC §13.1.1 (one mechanism for all implementations); **A5**
+fixed by decision of 2026-12-05.
 
-The Go reference implements A1–A7 (patches 0001–0005 and the verify fix
-that follows them, branch `stash-rs-patches`).
+**Go reference (2026-12-10):** conforms to A1–A9 with patches 0001–0005
+from STASH-RS and the follow-ups recorded in IMPLEMENTATION.md ("Findings
+from STASH-RS"): the A6.3 and A7.1/A7.2 findings below are fixed, the mount
+options of A6.4 (`nosuid, nodev, noexec`) and the SEALED warning of A7.3
+were added.
 
 ---
 
@@ -133,7 +133,7 @@ Kinds and their fields:
 |---|---|---|
 | `extent` | `path`, `file_ver`, `offset`, `blob`, `hash` (lowercase hex frame hash) | one manifest location that can be neither found nor rebuilt |
 | `object` | `path`, `file_ver`, `status` | a version given up: `UNRECOVERABLE`, or `SUPERSEDED` when it was deleted or rewritten while the prune ran |
-| `group` | `group_id`, `k`, `m`, `present`, `held_live`, `status`, `dest`, (`regrouped`) | parity impact (SPEC §13.9): `status` and `dest` as in the table below; `regrouped` = the number of live DATA/PACKED members rewritten into new groups |
+| `group` | `group_id`, `k`, `m`, `present`, `held_live`, `status`, `dest`, (`regrouped`) | parity impact (SPEC §13.9): `UNRECOVERABLE` → `dest` `REGROUPED` with the number of surviving live DATA/PACKED members rewritten; `DEGRADED` → `dest` `REBUILT` |
 
 Order of the detail lines (MUST): all `extent` lines, then all `object`
 lines, then all `group` lines, each block sorted ascending by:
@@ -159,16 +159,12 @@ it is not recorded. Classification and destination:
 | status | condition | `dest` when `held_live` | `dest` otherwise |
 |---|---|---|---|
 | `UNRECOVERABLE` | a DATA/PACKED member can be neither read nor rebuilt from parity | `REGROUPED` (surviving live members rewritten into new, fully protected groups; `regrouped` = their number) | `DROPPED` |
-| `DEGRADED` | every DATA/PACKED member is readable or rebuilt; one or more members missing | `REBUILT` when the group is copied whole under A5 rule 1 (DATA/PACKED rebuilt byte-identically, PARITY recomputed, SPEC §7.3.1); otherwise `REGROUPED` (A5 rule 2: its live members are rewritten, `regrouped` = their number) | `DROPPED` |
+| `DEGRADED` | every DATA/PACKED member is readable or rebuilt; one or more members missing | `REBUILT` (copied whole: DATA/PACKED rebuilt byte-identically, PARITY recomputed, SPEC §7.3.1), or `REGROUPED` with `regrouped` when A5 rewrites its live members | `DROPPED` |
 
 `DROPPED`: the group holds no live data and is not carried into the
 destination. Header counts: `unrecoverable_groups` counts every
 `UNRECOVERABLE` line; `rebuilt_groups` counts `DEGRADED` lines with `dest`
-`REBUILT`; `regrouped_members` sums `regrouped` over the `UNRECOVERABLE`
-lines only (the members saved from groups that lost data, as the A3
-compaction summary states). The members of a `DEGRADED` group that is
-`REGROUPED` appear in its own `regrouped` field and are not added to the
-header count, because no protection was lost for them.
+`REBUILT`; `regrouped_members` sums `regrouped` of `UNRECOVERABLE` lines.
 
 ---
 
@@ -239,18 +235,12 @@ pruned    N emergency prunes gave data up (stash health -v); N paths still UNREC
 unknown   health/<name>: another implementation's health metadata (parity state checked above)
 ```
 
-**`mount`**, on standard error at start (the second line only when there
-are UNRECOVERABLE paths, A6.2):
+**`mount`** (on stderr, before serving):
 
 ```text
-mounted ARCHIVE on MOUNTPOINT (read-only snapshot of generation G; mount again to see later commits); Ctrl-C or umount ends it
+N objects are hidden by directories of the same name (e.g. "PATH"); read them with <prog> get
 N paths are UNRECOVERABLE (<prog> ls -pruned): listed, but reading them fails with EIO
-```
-
-**`verify`** groups line, with the unreferenced part only when N > 0 (A7.1):
-
-```text
-groups    T: H healthy, D degraded, U unrecoverable, C conflicting, I inconsistent; N incomplete but not referenced (never committed or dead; compaction drops them)
+mounted ARCHIVE on MOUNTPOINT (read-only snapshot of generation G; mount again to see later commits); Ctrl-C or umount ends it
 ```
 
 **Flags** may follow positional arguments; `--` ends flag parsing.
@@ -305,88 +295,135 @@ nothing is a pure copy, because after it every group is wholly live.
 8. Post-Mark groups whose `group_id` is not below the destination's initial
    `groups.alloc` value are always rewritten (SPEC §13.4).
 
-**Status:** confirmed 2026-12-05. Known Rust deviation: the repairing
-compaction of a damaged generation still copies healthy sparse groups whole
-(rule 1–2 applied only by the regular compaction path); tracked in
-docs/SPEC_TRACE_P5.md.
+**Status:** confirmed 2026-12-05; implemented by both the regular and the
+repairing compaction of the Rust implementation.
+
 
 ---
 
-## A6. Read-only mount (SPEC §18.2, §13.9 / R11-1)
+## A6. Read-only mount view (SPEC §18.2)
 
-### A6.1 Snapshot
+SPEC §18.2 fixes the safety rules (read-only, one pinned generation, public
+API only, `EROFS` for every mutation, nothing in the archive modified). This
+part fixes the view, so that two implementations show the same tree.
 
-A mount pins one validated generation for its lifetime with a reader pin
-(A4) and removes the pin at unmount. It MUST NOT create, modify or lock any
-file of the archive other than its own pin in `pins/` (in particular no lock
-file inside a generation directory). Every mutation returns `EROFS`.
+1. **Tree.** A live object path `a/b/c` is the regular file `c` in directory
+   `a/b`; directories exist implicitly (a directory exists when a live object
+   or a standing UNRECOVERABLE path lies below it). Names compare bytewise.
+2. **Shadowing.** When a path is both an object and a directory prefix
+   (`a` and `a/b`), the directory wins; the object is not shown. The mount
+   reports their number and one example (A3) and they stay readable through
+   the library (`get`).
+3. **UNRECOVERABLE paths** (SPEC §13.9, a standing marker and no live
+   version) are listed in their directory, so that tools do not take the loss
+   for a deletion; `lookup`/`stat`/`open`/`read` of such a path fail with
+   `EIO`, never `ENOENT`.
+4. **Attributes.** Files `0444`, directories `0555`; owner and group of the
+   archive directory; size = object length; `nlink` 1 / 2; all times = the
+   moment of mounting; `blksize` 65,536. Mount options `ro, nosuid, nodev,
+   noexec, default_permissions`, file-system name `stash`.
+5. **Extended attributes** of a file: `user.stash.version` (decimal
+   `file_ver`) and `user.stash.extents` (decimal number of manifest extents);
+   none on directories; all others `ENODATA`.
+6. **statfs:** block size 4096, blocks = ⌈total bytes of the shown files /
+   4096⌉, no free blocks, files = number of shown files, name length 255.
+7. **Reads** return verified bytes only (parity repair allowed, SPEC §7);
+   damage that cannot be repaired is `EIO`, never zeros or partial data.
+8. **Mutations:** `EROFS` (create, mknod, mkdir, unlink, rmdir, symlink,
+   link, rename, setattr/truncate, write, open for writing or with
+   `O_TRUNC`, setxattr, removexattr, fallocate, copy_file_range).
+9. **Lifetime.** The snapshot and its reader pin (A4) are held until unmount;
+   SIGINT/SIGTERM unmount cleanly. A reader's lease lock lives in
+   `pins/<GEN>.readers.lock` (never inside a generation directory).
 
-### A6.2 Mount start
+**Status:** confirmed 2026-12-05 with the P6 implementation (points 1, 2, 4–6
+match the Go reference; point 3 differs from it: Go answers `ENOENT` for an
+UNRECOVERABLE path, contrary to SPEC §13.9).
 
-The mount names the pinned generation and reports the number of
-UNRECOVERABLE paths of the snapshot (texts in A3).
-
-### A6.3 UNRECOVERABLE paths
-
-A path whose version an Emergency Pruning gave up (SPEC §13.9, R11-1) and
-that has no live version:
-
-- is listed in its directory, as a regular file;
-- makes its parent directories exist, even when no live path lies below them;
-- fails `lookup`, `getattr`, `open` and `read` with `EIO`, never `ENOENT`.
-
-A loss is thus never taken for a deletion by tools that walk the mount. The
-set is the A2 listing of the pinned generation; it does not change while
-the mount lives. Where a live object and an UNRECOVERABLE path below it
-(`a` and `a/b`) collide, the directory wins, as for live paths.
 
 ---
 
-## A7. Crash durability (SPEC §10.4.2, §17.6)
+## A7. Crash leftovers (SPEC §10.4.2, §13, §17.6)
 
-### A7.1 Unreferenced incomplete groups are not damage
+1. **Verify and never-committed groups.** A parity group with a missing
+   member that no live extent refers to (a crash between the DATA and PARITY
+   frames of a group, SPEC §17.6, or a dead group) protects nothing and is
+   not damage: `verify` counts it separately ("incomplete but not
+   referenced") and does not fail because of it; compaction drops it
+   (SPEC_ADDON A5). *Clarification (2026-12-10):* "no live extent refers
+   to" includes a live member lost whole (Prefix and tail destroyed), which
+   leaves no trace among the surviving members. A group therefore counts as
+   referenced when a surviving DATA/PACKED member holds a live extent, when
+   it rebuilt a frame that the read of a live version asked for during the
+   same verification, or when some live extent could not be read or rebuilt
+   and the group lacks a DATA/PACKED member.
+2. **GC deletion.** An implementation MAY delete a generation directory by
+   first renaming it to `retired-<16 uppercase hex generation_id>` and then
+   removing it. Every GC MUST remove leftover `retired-*` directories (an
+   interrupted deletion) and leftover `generation-*` directories other than
+   `root.current` that are not pinned (SPEC §13.1.1).
+3. **Blob tails at writer open** follow SPEC §10.4.2. A SEALED blob is
+   reported (`warning: blob BB is SEALED …`) and skipped: new frames go to the
+   writable blobs in turn (member `i` of a group on `writable[i mod n]`);
+   with no writable blob, or fewer than two in a parity archive, writes fail
+   and name compaction as the remedy.
+4. **KEK rotation (SPEC §15.9.1)** happens outside the format: both
+   implementations take the archive DEK itself; wrapping it with a KEK/KMS is
+   deployment state (SPEC §15.1). Rewrapping changes no archive byte.
 
-A crash between the DATA/PACKED and the PARITY frames of a group (SPEC
-§17.6) leaves an incomplete group that no commit refers to; the groups of
-dead versions are in the same position. Such a group protects nothing.
-Verification MUST NOT report it as DEGRADED or UNRECOVERABLE, and it MUST
-NOT make the verification fail; it MAY be reported separately
-(*unreferenced*). Compaction drops it.
+**Status:** confirmed 2026-12-05 (A6, A7). The Go reference reports point 1 as
+damage ("PROBLEMS FOUND") and does not know point 2's `retired-*` names
+(it removes `generation-*` directly); patches after the Rust step.
 
-An incomplete group is unreferenced only when none of the following holds:
 
-1. a surviving DATA/PACKED member holds a live extent;
-2. the group rebuilt, during the same verification, a frame that the read
-   of a live version asked for (a live member lost whole, Prefix and tail
-   destroyed, leaves no trace among the surviving members);
-3. some live extent could not be read or rebuilt, and the group lacks a
-   DATA/PACKED member (it may have held that extent).
+---
 
-A group for which any of them holds is classified as SPEC §7 / §13.9
-requires (DEGRADED or UNRECOVERABLE). The verification of a compaction's
-destination is unaffected: every group there MUST be healthy.
+## A8. Verified checkpoint (SPEC §10.4.2, E1-23)
 
-### A7.2 Interrupted deletion of a generation
-
-An implementation MAY delete a generation by renaming its directory to
+The verified checkpoint of a generation lives in
+`generation-<ID>/health/verified.bin` (format of the Go reference):
 
 ```text
-retired-<16 uppercase hex generation_id>
+"STVERIFY" || archive_id[32] || generation_id (u64 LE) || blob_count (u8)
+|| per blob: End (u64 LE) || offset of the frame ending at End (u64 LE) || its frame_hash[32]
+|| CRC32C of all preceding bytes (u32 LE)
 ```
 
-and then removing it. Readers ignore the name (SPEC §2.1). A crash in
-between leaves such a directory, which is no longer part of the archive.
-GC MUST remove every `retired-<16 uppercase hex>` directory whose id is not
-the current generation, together with that generation's
-`health/unrecoverable-<gen>.idx` and `health/cleared-<gen>.log`, then fsync
-the archive root, and report the id among the removed generations. Other
-names MUST be left alone. A `retired-` directory naming the current
-generation MUST NOT be removed.
+An entry with `End = 0` means "no checkpoint" for that blob (a SEALED blob,
+or no frame). A file that is missing, damaged, or of another archive or
+generation is ignored: the open then validates every frame completely.
 
-### A7.3 SEALED blobs
+A writer records it (atomic replacement) only after the blobs are durable:
+at the end of a clean session, after its open-time walk (the valid run just
+validated — so repeated crashes do not re-validate the same frames), and for
+a compaction destination before the Switch (its frames were verified by the
+staging read-back). Below `End` the next open checks Prefix, Master Trailer
+and outer Pre-Trailer CRC of every frame and validates the frame ending at
+`End` completely; a walk that does not end exactly there ignores the
+checkpoint. Readers of the format ignore the file.
 
-A SEALED blob (SPEC §10.4.2) stops writes to that blob only: the writer
-records the sealed state in its health metadata and continues on the other
-blobs. Writes fail only when no blob remains writable or the parity spread
-of SPEC §7.4 can no longer be met. Known Rust deviation: STASH-RS stops the
-whole writer (docs/SPEC_TRACE_P5.md, P7).
+**Status:** fixed 2026-12-05 (format of the Go reference, as A1).
+
+
+---
+
+## A9. Writer packing policy (SPEC §8 MAY)
+
+Objects of length 1 … `pack_max` are written into PACKED frames, where
+`pack_max = min(65,536, capacity of an otherwise empty frame for the path)`
+and the capacity is `MAX_FRAME_SIZE − 116 − 4 − entry bytes − 4 − 56·encrypted
+− 112·parity` (entry bytes = LEB128 path length + path + 24). Empty objects
+keep the single-frame empty-object form of SPEC §6.4.5.
+
+A batch (one group commit) is sorted bytewise by path and packed greedily;
+a frame is closed at MAX_PACKED_ENTRIES, when its payload plus entry bytes
+reach `target = max(16 KiB, ⌈batch bytes / want⌉)` (`want = parity_k` with
+parity, else implementation-chosen, ≥ 1), or when the next object does not
+fit. With parity, consecutive frames form groups of up to `parity_k`, every
+member sized to the largest of its group. One path appears at most once per
+batch. Frames are durable before the commit; the commit appends one `ADD`
+per object (`loc [blob, frame_hash, 0, length]`) and flushes once.
+
+**Status:** fixed 2026-12-05 with P7b (the policy of the Go reference;
+`want` without parity: Go uses the number of CPUs, Rust 1 — the layout is
+not part of interoperability).

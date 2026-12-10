@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -392,5 +393,34 @@ func TestEmergencyPruneCLI(t *testing.T) {
 	v := ok(t, "verify", arch)
 	if !strings.Contains(v.stdout, "pruned    1 emergency prunes") {
 		t.Fatal(v.stdout)
+	}
+}
+
+// A SEALED blob is named on stderr when a writer opens the archive, and
+// writes continue on the other blobs (SPEC §10.4.2, SPEC_ADDON A7.3).
+func TestSealedWarning(t *testing.T) {
+	dir := t.TempDir()
+	arch := filepath.Join(dir, "a")
+	ok(t, "create", arch)
+	src := filepath.Join(dir, "src")
+	os.MkdirAll(src, 0o755)
+	for i := 0; i < 8; i++ {
+		b := make([]byte, 200000)
+		rand.New(rand.NewSource(int64(i))).Read(b)
+		os.WriteFile(filepath.Join(src, fmt.Sprintf("f%d", i)), b, 0o644)
+	}
+	ok(t, "put", "-q", arch, src)
+	gen := "generation-0000000000000000"
+	damageBlob(t, arch, gen, 0x40+200)
+	// without the clean-close checkpoint the open validates every frame
+	if err := os.Remove(filepath.Join(arch, gen, "health", "verified.bin")); err != nil {
+		t.Fatal(err)
+	}
+	r := must(t, cli(t, "more", "put", "-as", "more", arch, "-"), "put")
+	if !strings.Contains(r.stderr, "warning: blob 01 is SEALED") {
+		t.Fatalf("no SEALED warning: %q", r.stderr)
+	}
+	if got := ok(t, "get", arch, "more").stdout; got != "more" {
+		t.Fatalf("get after SEALED: %q", got)
 	}
 }

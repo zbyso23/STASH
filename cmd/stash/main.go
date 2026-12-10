@@ -292,7 +292,7 @@ func cmdKeygen(e *env, _ *flag.FlagSet, args []string) error {
 
 // ---- open helpers
 
-func openWriter(dir string, extra func(*stash.Options)) (*stash.Archive, error) {
+func openWriter(e *env, dir string, extra func(*stash.Options)) (*stash.Archive, error) {
 	key, err := readKey()
 	if err != nil {
 		return nil, err
@@ -309,7 +309,24 @@ func openWriter(dir string, extra func(*stash.Options)) (*stash.Archive, error) 
 	if extra != nil {
 		extra(&o)
 	}
-	return stash.Open(dir, o)
+	ar, err := stash.Open(dir, o)
+	if err != nil {
+		return nil, err
+	}
+	warnSealed(e.stderr, ar.Health().Sealed)
+	return ar, nil
+}
+
+// warnSealed names every SEALED blob (SPEC §10.4.2, SPEC_ADDON A7.3).
+func warnSealed(w io.Writer, sealed map[uint8]error) {
+	bs := make([]int, 0, len(sealed))
+	for b := range sealed {
+		bs = append(bs, int(b))
+	}
+	sort.Ints(bs)
+	for _, b := range bs {
+		fmt.Fprintf(w, "warning: blob %02X is SEALED (committed data beyond a damaged region, SPEC §10.4.2): writes go to the other blobs; stash compact rewrites it\n", b)
+	}
 }
 
 func openReader(dir string) (*stash.Reader, error) {
@@ -507,7 +524,7 @@ func cmdPut(e *env, _ *flag.FlagSet, args []string) error {
 	if putAs != "" && len(srcs) != 1 {
 		return fmt.Errorf("%w: -as takes exactly one source", stash.ErrInvalid)
 	}
-	a, err := openWriter(args[0], nil)
+	a, err := openWriter(e, args[0], nil)
 	if err != nil {
 		return err
 	}
@@ -742,7 +759,7 @@ func cmdStat(e *env, _ *flag.FlagSet, args []string) error {
 }
 
 func cmdRm(e *env, _ *flag.FlagSet, args []string) error {
-	a, err := openWriter(args[0], nil)
+	a, err := openWriter(e, args[0], nil)
 	if err != nil {
 		return err
 	}
@@ -758,7 +775,7 @@ func cmdRm(e *env, _ *flag.FlagSet, args []string) error {
 // ---- verify / compact / gc
 
 func cmdVerify(e *env, _ *flag.FlagSet, args []string) error {
-	a, err := openWriter(args[0], func(o *stash.Options) { o.VerifyAll = true })
+	a, err := openWriter(e, args[0], func(o *stash.Options) { o.VerifyAll = true })
 	if err != nil {
 		return err
 	}
@@ -829,7 +846,7 @@ func compactFlags(fl *flag.FlagSet) {
 }
 
 func cmdCompact(e *env, _ *flag.FlagSet, args []string) error {
-	a, err := openWriter(args[0], nil)
+	a, err := openWriter(e, args[0], nil)
 	if err != nil {
 		return err
 	}
@@ -915,7 +932,7 @@ func cmdHealth(e *env, _ *flag.FlagSet, args []string) error {
 }
 
 func cmdGC(e *env, _ *flag.FlagSet, args []string) error {
-	a, err := openWriter(args[0], nil)
+	a, err := openWriter(e, args[0], nil)
 	if err != nil {
 		return err
 	}

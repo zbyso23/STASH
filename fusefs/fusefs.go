@@ -83,7 +83,7 @@ func Mount(dir, mountpoint string, o Options) (*Server, error) {
 		EntryTimeout: &timeout, AttrTimeout: &timeout, NegativeTimeout: &timeout,
 		MountOptions: fuse.MountOptions{
 			FsName: "stash:" + dir, Name: "stash", AllowOther: o.AllowOther, Debug: o.Debug,
-			Options: []string{"ro", "default_permissions"}, DirectMount: true, MaxReadAhead: 1 << 20,
+			Options: []string{"ro", "nosuid", "nodev", "noexec", "default_permissions"}, DirectMount: true, MaxReadAhead: 1 << 20,
 		},
 	})
 	if err != nil {
