@@ -86,7 +86,7 @@ The profile names are presets over existing archive parameters; no separate `pro
 | **SECURE** | SHA-256 | STORE | AES-256-GCM | Conservative authenticated archival profile |
 | **FAST** | BLAKE3 | ZSTD_FAST | none | High-throughput ingest and recovery |
 
-The Go reference implementation is intended to support all three profiles.
+The Go reference implementation supports all three profiles.
 
 Geometry, parity, blob count, PACKED support, and `MAX_FRAME_SIZE` remain orthogonal archive properties.
 
@@ -406,61 +406,63 @@ The Go library is the authoritative implementation of wire parsing, validation, 
 
 The CLI and FUSE adapter call only the public library API. They must not implement independent wire-format parsers or recovery logic.
 
-### Planned Go library responsibilities
+### Go library
 
-- Create and open archives
-- Transactional add and delete; loss-free rename
-- Streaming object listing
-- Sequential and random object reads
-- Structural and full-content verification
-- Raw disaster recovery
-- Physical-index rebuilding
-- Compaction and garbage collection
-- Storage backend abstraction
-- Key-provider integration
-- Optional Generation Anchor integration for HARDENED policy
+The public API is the package at the module root (`stash.go`):
+
+- `Create`, `Open`, `OpenReadOnly`, `Describe` — create an archive, open it for writing (one writer at a time), open a read-only snapshot, show its parameters without a key
+- `Put`, `PutReader`, `Get`, `OpenObject` (sequential and random reads), `Delete`, `Stat`, `List`, `Walk` (streaming, by prefix)
+- `Verify` — structural and full-content verification, parity groups included
+- `Recover`, `Salvage` — raw disaster recovery from the blob files, and recovery of the selected versions into a new archive
+- `Compact`, `GC` — compaction into a new generation (repairing through parity), Emergency Pruning, removal of old generations
+- `PruneRecords`, `PruneDetails`, `Unrecoverable`, `Health`, `Repairs` — health state and what Emergency Pruning gave up
+- `NewFileAnchor`, `Enroll`, `LeaveHardened`, `AuthorizeAnchorTransition` — HARDENED policy with a Generation Anchor
+
+Physical indexes are rebuilt automatically when they are missing or stale. Keys are passed as raw 32-byte DEKs (`NewKey`); a KMS/KEK provider and a pluggable storage backend are not part of the public API (storage goes through the internal `vfs` layer). Rename is not a separate operation: it is a `Put` of the new path followed by a `Delete` of the old one.
 
 Wire structures and binary codecs remain internal packages so callers cannot construct partially valid frames.
 
-## Planned CLI surface
+## Command-line interface
 
-The reference executable is named `stash`.
-
-Planned command families:
+The reference executable is `stash` (`cmd/stash`):
 
 ```text
-stash create
-stash add
-stash remove
-stash rename
-stash extract
-stash list
-stash stat
-stash verify
-stash recover
-stash index rebuild
-stash compact
-stash gc status
-stash gc emergency-prune
-stash mount
+stash keygen          write a new random archive key
+stash create          create a new archive
+stash info            show the archive parameters (no key needed)
+stash put             store files; directories recursively
+stash get             write one object to stdout or -o
+stash export          write every live object into a directory
+stash ls              list live objects (-pruned: UNRECOVERABLE paths)
+stash stat            show object versions
+stash rm              delete objects
+stash verify          read and check everything (exit 3 on damage)
+stash compact         copy live data into a new generation, repairing damage
+                      (-emergency-prune N -operator NAME -reason TEXT)
+stash health          list Emergency Pruning records (-v: what was lost)
+stash gc              remove unused old generations
+stash recover         raw recovery scan from the blob files (read-only)
+stash salvage         recover the current versions into a new archive
+stash mount           mount a read-only snapshot (FUSE)
+stash enroll          make an archive HARDENED with -anchor
+stash leave-hardened  make a HARDENED archive STANDARD again
+stash authorize       authorize a verified local state that leads the anchor
 ```
 
-Recommended archive creation surface:
+Archive creation:
 
 ```text
 stash create ARCHIVE
-    --profile baseline|secure|fast
-    --mode variable|fixed
-    --max-frame-size SIZE
-    --blobs N
-    --parity none|xor|rs
-    [--parity-k K --parity-m M]
-    [--key-provider NAME]
-    [--security-policy standard|hardened]
-    [--generation-anchor PROVIDER]
+    [-profile baseline|secure|fast]
+    [-mode variable|fixed]
+    [-hash sha256|blake3] [-compression store|zstd-fast|zstd|zstd-dense]
+    [-frame-size SIZE]            maximum frame size, e.g. 64K or 4M (default 4M)
+    [-blobs N]                    default 4
+    [-parity none|xor|rs] [-k K] [-m M]
+    [-key-file FILE]              or $STASH_KEY; required by -profile secure
 ```
 
-These commands describe the intended reference interface; availability depends on the implementation milestone reached. `--security-policy hardened` requires a configured Generation Anchor provider and changes no wire bytes.
+Every command that opens an archive accepts `-key-file`, `-anchor DIR` (file Generation Anchor), `-policy standard|hardened` (or `$STASH_POLICY`), and `-memory-mib N`. HARDENED is an operating policy and changes no wire bytes; `stash enroll` turns it on for an existing archive after a full verification.
 
 ## Read-only FUSE
 
@@ -557,52 +559,46 @@ Independent golden vectors must not be generated by the production encoder under
 
 Every untrusted parser is expected to receive fuzz coverage, and every persistent mutation path is expected to receive crash-injection coverage.
 
-## Intended repository layout
+## Repository layout
 
 ```text
 .
 ├── README.md
-├── SPEC.md
-├── ROADMAP.md
-├── go.mod
-├── go.sum
+├── SPEC.md               normative format specification (R11)
+├── SPEC_ADDON.md         implementation-defined parts fixed for interoperability
+├── IMPLEMENTATION.md     implementation status, milestones and audit fixes
+├── LICENSE
+├── go.mod, go.sum
+├── stash.go              public Go API
 │
-├── archive.go
-├── create.go
-├── open.go
-├── transaction.go
-├── object.go
-├── verify.go
-├── recover.go
-├── compact.go
-├── errors.go
-├── types.go
-├── options.go
+├── cmd/stash/            CLI
+├── fusefs/               read-only FUSE adapter
 │
 ├── internal/
-│   ├── wire/
-│   ├── blob/
-│   ├── index/
-│   ├── manifest/
-│   ├── object/
-│   ├── packed/
-│   ├── recovery/
-│   ├── parity/
-│   ├── compact/
-│   └── testutil/
+│   ├── wire/             constants, header/prefix/trailer/pre-trailer codecs, validation
+│   ├── checked/          checked arithmetic
+│   ├── frame/            complete frames, recovery shards
+│   ├── blob/             blob I/O, scanning, hop-and-read, resynchronization
+│   ├── index/            physical offset indexes
+│   ├── manifest/         manifest records, journal, state
+│   ├── archive/          writer, reader, commit, compaction, GC, prune, verify, repair
+│   ├── recovery/         raw disaster recovery
+│   ├── parity/           XOR and Reed-Solomon
+│   ├── seal/             AES-256-GCM, HKDF key separation
+│   ├── compress/         Zstandard profiles
+│   ├── alloc/            Allocator State
+│   ├── anchor/           Generation Anchor providers
+│   ├── canonpath/        canonical paths (NFC, Unicode 15.0)
+│   ├── ident/            hashes and object identifiers
+│   ├── kvtab/, extsort/  bounded-memory tables and external sorting
+│   ├── membudget/, memprobe/, bufpool/
+│   └── vfs/              filesystem layer, atomic replacement, crash simulation
 │
-├── cmd/
-│   └── stash/
-│
-├── fuse/
-├── integration/
-├── testdata/
-└── bench/
+├── testdata/gen/         independent golden-vector generators (Python)
+└── tools/                scale and memory measurements
 ```
 
-The repository root is the Go module root. The public library, CLI, read-only FUSE adapter, conformance tests, recovery tests, and specification are versioned together.
-
-Package boundaries should follow dependency direction rather than mirror every specification section mechanically.
+Golden vectors live in `testdata/golden.json` of each package and are produced by the generators in `testdata/gen/`, never by the Go encoder under test.
 
 ## Non-goals for 🌀 STASH 2.0
 
