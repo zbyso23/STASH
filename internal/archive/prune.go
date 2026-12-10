@@ -115,7 +115,8 @@ type PruneDetail struct {
 	M        int    `json:"m,omitempty"`
 	Present  int    `json:"present,omitempty"`
 	HeldLive bool   `json:"held_live,omitempty"`
-	// Regrouped surviving live members (UNRECOVERABLE groups). Dest:
+	// Regrouped surviving live members (UNRECOVERABLE groups, or DEGRADED
+	// groups whose live members were rewritten). Dest:
 	// "REGROUPED" (UNRECOVERABLE, live members rewritten), "REBUILT"
 	// (DEGRADED, repaired from parity) or "DROPPED" (no live data: the
 	// group is not carried into the destination; SPEC_ADDON A1.4).
@@ -340,7 +341,7 @@ func (c *compactor) pruneReport() (PruneReport, error) {
 			r.UnrecoverableGroups++
 			r.RegroupedMembers += int(binary.BigEndian.Uint32(v[5:]))
 		case groupRebuilt:
-			if v[4] == 1 { // held live: carried over and repaired
+			if v[4] == 1 && binary.BigEndian.Uint32(v[5:]) == 0 { // held live, copied whole and repaired
 				r.RebuiltGroups++
 			}
 		}
@@ -436,6 +437,9 @@ func (c *compactor) writePruneRecord(fsys vfs.FS, r *PruneReport, from, to uint6
 				d.Status, d.Regrouped, d.Dest = "UNRECOVERABLE", int(binary.BigEndian.Uint32(v[5:])), "REGROUPED"
 			} else {
 				d.Status, d.Dest = "DEGRADED", "REBUILT"
+				if n := int(binary.BigEndian.Uint32(v[5:])); n > 0 {
+					d.Regrouped, d.Dest = n, "REGROUPED" // live members rewritten (SPEC_ADDON A5)
+				}
 			}
 			if !d.HeldLive {
 				d.Dest = "DROPPED" // no live data: not carried into the destination

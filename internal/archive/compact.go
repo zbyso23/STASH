@@ -1189,6 +1189,13 @@ func (c *compactor) group(g uint32, ms []*hopMember) error {
 	if err != nil {
 		return err
 	}
+	// copied whole only when every DATA/PACKED member is wholly live
+	// (SPEC_ADDON A5); decided before the parity impact is noted, because
+	// a DEGRADED group that is rewritten is REGROUPED, not REBUILT (A1.4)
+	whole := uint64(g) < c.groupFloor
+	for i := 0; i < k && whole; i++ {
+		whole = refs[i] != nil && full[i]
+	}
 	if c.prune != nil {
 		present, dataLost, regrouped, rebuiltAny := 0, false, 0, false
 		for i, r := range refs {
@@ -1206,7 +1213,10 @@ func (c *compactor) group(g uint32, ms []*hopMember) error {
 		case dataLost:
 			err = c.noteGroup(g, groupUnrecoverable, k, m, present, any, regrouped)
 		case rebuiltAny || present < n:
-			err = c.noteGroup(g, groupRebuilt, k, m, present, any, 0)
+			if whole {
+				regrouped = 0 // copied whole and repaired
+			}
+			err = c.noteGroup(g, groupRebuilt, k, m, present, any, regrouped)
 		}
 		if err != nil {
 			return err
@@ -1214,10 +1224,6 @@ func (c *compactor) group(g uint32, ms []*hopMember) error {
 	}
 	if !any {
 		return nil
-	}
-	whole := uint64(g) < c.groupFloor
-	for i := 0; i < k && whole; i++ {
-		whole = refs[i] != nil && full[i]
 	}
 	if !whole {
 		for i := 0; i < k; i++ {
