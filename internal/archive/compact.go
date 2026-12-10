@@ -1593,7 +1593,7 @@ func (c *compactor) verify(ctx context.Context, tag byte, full bool) error {
 	}
 	if full {
 		var gv GroupVerify
-		if err := d.view.verifyGroups(ctx, &gv); err != nil {
+		if err := d.view.verifyGroups(ctx, &gv, nil); err != nil {
 			return err
 		}
 		if gv.Healthy != gv.Total {

@@ -781,8 +781,12 @@ func cmdVerify(e *env, _ *flag.FlagSet, args []string) error {
 	}
 	g := rep.Groups
 	if g.Total > 0 {
-		fmt.Fprintf(w, "groups    %d: %d healthy, %d degraded, %d unrecoverable, %d conflicting, %d inconsistent\n",
+		fmt.Fprintf(w, "groups    %d: %d healthy, %d degraded, %d unrecoverable, %d conflicting, %d inconsistent",
 			g.Total, g.Healthy, g.Degraded, g.Unrecoverable, g.Conflicting, g.Inconsistent)
+		if g.Unreferenced > 0 {
+			fmt.Fprintf(w, "; %d incomplete but not referenced (never committed or dead; compaction drops them)", g.Unreferenced)
+		}
+		fmt.Fprintln(w)
 	}
 	if rp := rep.Repairs; rp.Hopped+rp.Rebuilt+rp.Failed > 0 {
 		fmt.Fprintf(w, "repairs   %d hop-and-read, %d rebuilt from parity, %d failed\n", rp.Hopped, rp.Rebuilt, rp.Failed)

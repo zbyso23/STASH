@@ -65,3 +65,51 @@ func TestVerify(t *testing.T) {
 		t.Fatalf("no parity: %v %+v", err, rep)
 	}
 }
+
+// An incomplete group no live extent refers to (here: the groups of a
+// deleted version, one member damaged; after a crash between the DATA and
+// PARITY frames of a group it is the same) protects nothing: verify counts
+// it as Unreferenced, not as Degraded or Unrecoverable (SPEC_ADDON A7.1).
+func TestVerifyUnreferencedGroups(t *testing.T) {
+	ctx := context.Background()
+	fsys := vfs.NewCrashFS()
+	if _, err := Create(fsys, parityCfg(wire.ParityRS, 3, 2, 5, wire.ModeVariable)); err != nil {
+		t.Fatal(err)
+	}
+	want := writeObjects(t, fsys, 7)
+	w := mustOpen(t, fsys)
+	if _, err := w.Put("dead", data(99, 150000)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Delete("dead"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	groups, _ := groupsOf(t, fsys)
+	dead := 0
+	for _, ms := range groups {
+		for _, mem := range ms {
+			if len(mem.entries) == 1 && mem.entries[0].Path == "dead" {
+				damage(t, fsys, blobFile(int(mem.blob)), mem.off+16, 3)
+				dead++
+				break
+			}
+		}
+	}
+	if dead == 0 {
+		t.Fatal("no group of the deleted version")
+	}
+	r, _ := OpenReader(fsys, nil)
+	rep, err := r.Verify(ctx)
+	r.Close()
+	g := rep.Groups
+	if err != nil || rep.Versions != len(want) || len(rep.Failed) != 0 || g.Unreferenced != dead || g.Degraded+g.Unrecoverable+g.Conflicting+g.Inconsistent != 0 || g.Healthy+dead != g.Total {
+		t.Fatalf("%v %+v (dead groups %d)", err, g, dead)
+	}
+	w = mustOpen(t, fsys)
+	rep, err = w.Verify(ctx)
+	w.Close()
+	if err != nil || rep.Groups != g {
+		t.Fatalf("writer verify: %v %+v", err, rep.Groups)
+	}
+}

@@ -10,6 +10,7 @@ import (
 
 	"stash/internal/blob"
 	"stash/internal/frame"
+	"stash/internal/kvtab"
 	"stash/internal/manifest"
 	"stash/internal/parity"
 	"stash/internal/wire"
@@ -46,6 +47,11 @@ type GroupVerify struct {
 	// Inconsistent: all members validate but stored parity differs from
 	// the recomputed one.
 	Inconsistent int
+	// Unreferenced: incomplete groups no live extent refers to (never
+	// committed, e.g. a crash between the DATA and PARITY frames of a
+	// group, §17.6, or dead). They protect nothing and are not damage
+	// (SPEC_ADDON A7.1); compaction drops them. Counted in Total only.
+	Unreferenced int
 }
 
 // VerifyReport is the result of Verify.
@@ -141,10 +147,24 @@ func (v *view) verify(ctx context.Context, walk func(func(string, *manifest.Vers
 			}
 		}()
 	}
+	// the live (blob, frame hash) pairs, for the group classification
+	// (SPEC_ADDON A7.1); a scratch table, bounded memory
+	var live *kvtab.Table
+	if v.h.ParityScheme != wire.ParityNone {
+		live = kvtab.New(v.kv)
+		defer live.Close()
+	}
 	var cerr error
 	werr := walk(func(p string, ver *manifest.Version) bool {
 		if cerr = ctx.Err(); cerr != nil {
 			return false
+		}
+		if live != nil {
+			for _, l := range ver.Loc {
+				if cerr = live.Put(liveFrameKey(l.Blob, l.Hash), nil); cerr != nil {
+					return false
+				}
+			}
 		}
 		jobs <- job{p, ver}
 		return true
@@ -158,7 +178,7 @@ func (v *view) verify(ctx context.Context, walk func(func(string, *manifest.Vers
 		return nil, cerr
 	}
 	if v.h.ParityScheme != wire.ParityNone {
-		if err := v.verifyGroups(ctx, &rep.Groups); err != nil {
+		if err := v.verifyGroups(ctx, &rep.Groups, live); err != nil {
 			return nil, err
 		}
 	}
@@ -167,7 +187,13 @@ func (v *view) verify(ctx context.Context, walk func(func(string, *manifest.Vers
 	return rep, nil
 }
 
-func (v *view) verifyGroups(ctx context.Context, gv *GroupVerify) error {
+func liveFrameKey(b uint8, hash [32]byte) []byte {
+	return append([]byte{'F', b}, hash[:]...)
+}
+
+// verifyGroups classifies every group; live, when given, holds the live
+// (blob, frame hash) pairs and separates unreferenced incomplete groups.
+func (v *view) verifyGroups(ctx context.Context, gv *GroupVerify, live *kvtab.Table) error {
 	d := v.dir()
 	d.mu.Lock()
 	if err := v.refresh(d); err != nil {
@@ -179,12 +205,12 @@ func (v *view) verifyGroups(ctx context.Context, gv *GroupVerify) error {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		return true, v.verifyGroup(g, ms, gv)
+		return true, v.verifyGroup(g, ms, gv, live)
 	})
 }
 
 // verifyGroup classifies one group.
-func (v *view) verifyGroup(g uint32, ms []*hopMember, gv *GroupVerify) error {
+func (v *view) verifyGroup(g uint32, ms []*hopMember, gv *GroupVerify, live *kvtab.Table) error {
 	{
 		gv.Total++
 		if !groupUsable(ms) {
@@ -216,6 +242,23 @@ func (v *view) verifyGroup(g uint32, ms []*hopMember, gv *GroupVerify) error {
 			n++
 		}
 		if n < k+m {
+			if live != nil {
+				held := false
+				for _, mem := range ms {
+					if mem.t.BlockType == wire.BlockParity {
+						continue
+					}
+					_, ok, err := live.Get(liveFrameKey(mem.blob, mem.t.HashPayload))
+					if err != nil {
+						return err
+					}
+					held = held || ok
+				}
+				if !held {
+					gv.Unreferenced++
+					return nil
+				}
+			}
 			dataMissing := false
 			for i := 0; i < k; i++ {
 				dataMissing = dataMissing || !present[i]
