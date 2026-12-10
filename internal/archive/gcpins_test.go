@@ -115,3 +115,37 @@ func TestGCDoesNotFollowLinks(t *testing.T) {
 	}
 	w.Close()
 }
+
+// An interrupted deletion may leave retired-<16 hex> (SPEC_ADDON A7.2: an
+// implementation may rename a generation before removing it). GC removes
+// such leftovers and reports their ids; other names are left alone.
+func TestGCRemovesRetiredLeftovers(t *testing.T) {
+	fsys := vfs.NewCrashFS()
+	mustCreate(t, fsys)
+	w := mustOpen(t, fsys)
+	if _, err := w.Put("x", data(1, 5000)); err != nil {
+		t.Fatal(err)
+	}
+	// what an interrupted deletion of generation 7 leaves behind
+	for _, d := range []string{"retired-0000000000000007/frames", "retired-xyz"} {
+		if err := fsys.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := vfs.ReplaceFile(fsys, "retired-0000000000000007/frames/blob-00.stash", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := w.GC()
+	if err != nil || len(removed) != 1 || removed[0] != 7 {
+		t.Fatalf("gc: %v %v", removed, err)
+	}
+	for n, want := range map[string]bool{"retired-0000000000000007": false, "retired-xyz": true, GenDir(0): true} {
+		if _, err := fsys.Stat(n); (err == nil) != want {
+			t.Fatalf("%s: %v", n, err)
+		}
+	}
+	if got, err := w.Get("x"); err != nil || len(got) != 5000 {
+		t.Fatalf("live data: %v", err)
+	}
+	w.Close()
+}

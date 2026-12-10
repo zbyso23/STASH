@@ -45,6 +45,35 @@ func ParseGenDir(name string) (uint64, bool) {
 }
 
 // generations lists the generation ids present as directories.
+// RetiredPrefix names a generation directory whose deletion was begun by
+// renaming it (SPEC_ADDON A7.2): retired-<16 uppercase hex generation_id>.
+// Such a directory is no longer part of the archive; GC removes it.
+const RetiredPrefix = "retired-"
+
+// ParseRetiredDir parses a retired-<16 hex> directory name.
+func ParseRetiredDir(name string) (uint64, bool) {
+	if len(name) != len(RetiredPrefix)+16 || name[:len(RetiredPrefix)] != RetiredPrefix {
+		return 0, false
+	}
+	return ParseGenDir("generation-" + name[len(RetiredPrefix):])
+}
+
+// retiredDirs lists the retired-* directories (leftovers of an interrupted
+// deletion by this or another implementation).
+func retiredDirs(fsys vfs.FS) ([]uint64, error) {
+	ents, err := fsys.ReadDir(".")
+	if err != nil {
+		return nil, err
+	}
+	var out []uint64
+	for _, e := range ents {
+		if id, ok := ParseRetiredDir(e.Name()); ok && e.IsDir() {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 func generations(fsys vfs.FS) ([]uint64, error) {
 	ents, err := fsys.ReadDir(".")
 	if err != nil {

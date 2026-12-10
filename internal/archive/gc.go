@@ -151,7 +151,8 @@ func pinnedGenerations(fsys vfs.FS, now time.Time) (map[uint64]bool, error) {
 
 // GC removes every generation other than the current one that no reader
 // pin and no open Object of this writer still uses (§13, §13.1.1):
-// generations replaced by compaction and aborted compaction attempts.
+// generations replaced by compaction and aborted compaction attempts, and
+// the retired-* leftovers of an interrupted deletion (SPEC_ADDON A7.2).
 func (w *Writer) GC() ([]uint64, error) {
 	w.compactMu.Lock()
 	defer w.compactMu.Unlock()
@@ -186,6 +187,31 @@ func (w *Writer) gcLocked() ([]uint64, error) {
 	w.retired = keep
 	w.retiredMu.Unlock()
 	var removed []uint64
+	// leftovers of an interrupted deletion (SPEC_ADDON A7.2): already out of
+	// the archive's state, never the current generation
+	retired, err := retiredDirs(w.fsys)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range retired {
+		if g == root.GenerationID {
+			continue
+		}
+		if err := vfs.RemoveAll(w.fsys, fmt.Sprintf("%s%016X", RetiredPrefix, g)); err != nil {
+			return removed, err
+		}
+		for _, n := range []string{lostIndexName(g), clearedName(g)} {
+			if err := w.fsys.Remove(n); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return removed, err
+			}
+		}
+		removed = append(removed, g)
+	}
+	if len(retired) > 0 {
+		if err := w.fsys.SyncDir("."); err != nil {
+			return removed, err
+		}
+	}
 	for _, g := range gens {
 		if g == root.GenerationID || pinned[g] || inUse[g] {
 			continue
