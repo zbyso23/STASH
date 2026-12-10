@@ -660,10 +660,10 @@ func (r *Reader) Unavailable() map[uint8]error { return r.r.Unavailable() }
 // Repairs counts reads that needed hop-and-read or parity.
 func (r *Reader) Repairs() RepairStats { return r.r.Repairs() }
 
-// Close releases the files.
 // Generation returns the generation of the snapshot.
 func (r *Reader) Generation() uint64 { return r.r.Generation() }
 
+// Close releases the files.
 func (r *Reader) Close() error { return r.r.Close() }
 
 // RecoverOptions configure Recover.
