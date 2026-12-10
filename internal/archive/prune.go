@@ -79,7 +79,9 @@ type PruneReport struct {
 	// UnrecoverableGroups lost data members parity could not rebuild;
 	// their surviving live members (RegroupedMembers) were rewritten into
 	// new, fully protected groups. RebuiltGroups lost members that were
-	// rebuilt from parity (DEGRADED in the source, HEALTHY again).
+	// rebuilt from parity (DEGRADED in the source, HEALTHY again); a
+	// DEGRADED group holding no live data is dropped, not rebuilt, and not
+	// counted (SPEC_ADDON A1.4).
 	UnrecoverableGroups, RebuiltGroups, RegroupedMembers int
 	// UnavailableBlobs could not be opened in the source generation.
 	UnavailableBlobs []uint8
@@ -113,8 +115,10 @@ type PruneDetail struct {
 	M        int    `json:"m,omitempty"`
 	Present  int    `json:"present,omitempty"`
 	HeldLive bool   `json:"held_live,omitempty"`
-	// Regrouped surviving live members (UNRECOVERABLE groups), or "REBUILT"
-	// in Dest for a DEGRADED group repaired from parity.
+	// Regrouped surviving live members (UNRECOVERABLE groups). Dest:
+	// "REGROUPED" (UNRECOVERABLE, live members rewritten), "REBUILT"
+	// (DEGRADED, repaired from parity) or "DROPPED" (no live data: the
+	// group is not carried into the destination; SPEC_ADDON A1.4).
 	Regrouped int    `json:"regrouped,omitempty"`
 	Dest      string `json:"dest,omitempty"`
 }
@@ -336,7 +340,9 @@ func (c *compactor) pruneReport() (PruneReport, error) {
 			r.UnrecoverableGroups++
 			r.RegroupedMembers += int(binary.BigEndian.Uint32(v[5:]))
 		case groupRebuilt:
-			r.RebuiltGroups++
+			if v[4] == 1 { // held live: carried over and repaired
+				r.RebuiltGroups++
+			}
 		}
 		return nil
 	}); err != nil {
@@ -430,6 +436,9 @@ func (c *compactor) writePruneRecord(fsys vfs.FS, r *PruneReport, from, to uint6
 				d.Status, d.Regrouped, d.Dest = "UNRECOVERABLE", int(binary.BigEndian.Uint32(v[5:])), "REGROUPED"
 			} else {
 				d.Status, d.Dest = "DEGRADED", "REBUILT"
+			}
+			if !d.HeldLive {
+				d.Dest = "DROPPED" // no live data: not carried into the destination
 			}
 			return emit(d, true)
 		}); err != nil {

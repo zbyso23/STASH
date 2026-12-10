@@ -171,7 +171,11 @@ func TestEmergencyPruneParityImpact(t *testing.T) {
 		lost[o.Path] = true
 	}
 	for _, g := range d["group"] {
-		if g.Status == "UNRECOVERABLE" && (g.Dest != "REGROUPED" || g.Present >= g.K+g.M) {
+		want := "REGROUPED"
+		if !g.HeldLive {
+			want = "DROPPED" // SPEC_ADDON A1.4: nothing live to carry over
+		}
+		if g.Status == "UNRECOVERABLE" && (g.Dest != want || g.Present >= g.K+g.M) {
 			t.Fatalf("group %+v", g)
 		}
 	}
