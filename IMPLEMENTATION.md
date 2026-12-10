@@ -542,6 +542,16 @@ The auditor's recheck reproductions are kept as `internal/archive/audit_recheck_
 - **A refused Delete changed state.** A stopped writer (`hard.failed`, now read and set under `hard.mu`) refuses the `Delete` before the acknowledgement; the marker and the log stay unchanged.
 - **Old index format STUNREC1.** Decided by the user: it is refused, never read as "no markers". It only existed in the M20b/M20c test builds; the error names it (an `ErrCorrupt`). The auditor's test is adapted to expect that refusal.
 
+## Findings from STASH-RS (2026-12-10)
+
+The Rust port (STASH-RS) compared its behaviour clause by clause with this implementation and fixed in `SPEC_ADDON.md` what SPEC leaves implementation-defined (A1–A5 decided 2026-12-05; A6/A7 written down 2026-12-10). Patches 0001–0005 from STASH-RS bring the Go reference in line; no wire byte changed.
+
+- **0001, prune record `DROPPED` (A1.4).** A touched group without live data is not carried over: `dest` is `DROPPED`, not `REBUILT`/`REGROUPED`; `rebuilt_groups` counts only groups carried over and repaired.
+- **0002, DEGRADED groups that are rewritten (A1.4, A5).** The copy-whole decision is taken before the parity impact is noted; a DEGRADED group not copied whole is `REGROUPED` with its rewritten members. `regrouped_members` stays the sum over UNRECOVERABLE groups.
+- **0003, UNRECOVERABLE paths in the mount (A6.3, R11-1).** They were invisible (`ENOENT`, a loss looked like a deletion). Now listed, they make their parent directories exist, and lookup/read fail with `EIO`. The mount names its generation and the number of such paths. The paths are held sorted in memory (bounded by the standing markers, not by the archive). New: `Reader.Generation`, `Server.Unrecoverable`, `Server.Generation`.
+- **0004, unreferenced incomplete groups (A7.1).** A crash between DATA and PARITY (§17.6), or the groups of dead versions, made verify report damage. Such groups are counted as `Unreferenced` and do not fail `OK()`. Our follow-up fix: a group whose live member was lost whole (not among the surviving members) is still held, because it rebuilt a frame a live read asked for (`'R'` mark in the frame directory), or, when a live extent stayed unreadable, because it lacks a data member. Test `TestVerifyLostLiveMember`.
+- **0005, `retired-*` leftovers (A7.2).** A generation deleted by renaming to `retired-<16 hex>` (as STASH-RS does) and interrupted by a crash stayed forever; GC removes it with its health files.
+
 ## Next milestones
 
 19. Bounded-memory metadata: done through phase 5 (10^7 frames measured on compressing storage). Still to measure on real disks and production hardware (`tools/scale.sh`); compaction's sorted merge join (see Parallelism).

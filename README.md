@@ -479,6 +479,7 @@ If persistent indexes are missing, the adapter may construct temporary in-memory
 The normative format definition is:
 
 - [`SPEC.md`](SPEC.md) — **🌀 STASH 2.0 Revision R11** (R10 with Erratum E1 consolidated), wire version `0x0006`
+- [`SPEC_ADDON.md`](SPEC_ADDON.md) — what SPEC leaves implementation-defined, fixed so that implementations sharing an archive behave the same: health metadata format, operator texts, reader pins, compaction rewrite policy, the read-only mount, and crash leftovers. It changes no wire byte and never overrides SPEC.
 
 The specification defines binary layouts, manifest encoding, invariants, validation order, recovery behavior, concurrency, parity, compaction, encryption, resource limits, security policies, and required conformance tests.
 
