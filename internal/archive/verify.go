@@ -178,7 +178,10 @@ func (v *view) verify(ctx context.Context, walk func(func(string, *manifest.Vers
 		return nil, cerr
 	}
 	if v.h.ParityScheme != wire.ParityNone {
-		if err := v.verifyGroups(ctx, &rep.Groups, live); err != nil {
+		// a live extent that could not be read may sit in any group that
+		// lacks a data member: such groups are never called unreferenced
+		unsure := rep.FailedCount > 0
+		if err := v.verifyGroups(ctx, &rep.Groups, live, unsure); err != nil {
 			return nil, err
 		}
 	}
@@ -193,7 +196,9 @@ func liveFrameKey(b uint8, hash [32]byte) []byte {
 
 // verifyGroups classifies every group; live, when given, holds the live
 // (blob, frame hash) pairs and separates unreferenced incomplete groups.
-func (v *view) verifyGroups(ctx context.Context, gv *GroupVerify, live *kvtab.Table) error {
+// unsure: some live extent could not be read, so a group missing a data
+// member may have held it.
+func (v *view) verifyGroups(ctx context.Context, gv *GroupVerify, live *kvtab.Table, unsure bool) error {
 	d := v.dir()
 	d.mu.Lock()
 	if err := v.refresh(d); err != nil {
@@ -205,12 +210,12 @@ func (v *view) verifyGroups(ctx context.Context, gv *GroupVerify, live *kvtab.Ta
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		return true, v.verifyGroup(g, ms, gv, live)
+		return true, v.verifyGroup(d, g, ms, gv, live, unsure)
 	})
 }
 
-// verifyGroup classifies one group.
-func (v *view) verifyGroup(g uint32, ms []*hopMember, gv *GroupVerify, live *kvtab.Table) error {
+// verifyGroup classifies one group. d.mu is held.
+func (v *view) verifyGroup(d *frameDir, g uint32, ms []*hopMember, gv *GroupVerify, live *kvtab.Table, unsure bool) error {
 	{
 		gv.Total++
 		if !groupUsable(ms) {
@@ -243,7 +248,25 @@ func (v *view) verifyGroup(g uint32, ms []*hopMember, gv *GroupVerify, live *kvt
 		}
 		if n < k+m {
 			if live != nil {
-				held := false
+				// held: a surviving DATA/PACKED member is live, or the
+				// group rebuilt a frame a live read asked for (a live
+				// member lost whole leaves no trace among ms), or a live
+				// extent stayed unreadable and a data member is absent
+				held, err := d.servedRead(g)
+				if err != nil {
+					return err
+				}
+				if unsure {
+					known := make([]bool, k)
+					for _, mem := range ms {
+						if i := int(mem.t.GroupIndex); i < k && mem.t.BlockType != wire.BlockParity {
+							known[i] = true
+						}
+					}
+					for i := 0; i < k; i++ {
+						held = held || !known[i]
+					}
+				}
 				for _, mem := range ms {
 					if mem.t.BlockType == wire.BlockParity {
 						continue

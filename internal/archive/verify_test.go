@@ -2,6 +2,7 @@ package archive
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"stash/internal/vfs"
@@ -111,5 +112,66 @@ func TestVerifyUnreferencedGroups(t *testing.T) {
 	w.Close()
 	if err != nil || rep.Groups != g {
 		t.Fatalf("writer verify: %v %+v", err, rep.Groups)
+	}
+}
+
+// A live member lost whole (Prefix and tail destroyed, so no index or hop
+// sees it) leaves a group whose surviving members are all PARITY. The group
+// still protects live data: verify must rebuild the frame from it and count
+// the group as Degraded, never as Unreferenced (SPEC_ADDON A7.1).
+func TestVerifyLostLiveMember(t *testing.T) {
+	ctx := context.Background()
+	fsys := vfs.NewCrashFS()
+	if _, err := Create(fsys, parityCfg(wire.ParityRS, 3, 2, 5, wire.ModeVariable)); err != nil {
+		t.Fatal(err)
+	}
+	w := mustOpen(t, fsys)
+	for i := 0; i < 3; i++ {
+		if _, err := w.Put(fmt.Sprintf("p/%d", i), data(i, 9000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	groups, _ := groupsOf(t, fsys)
+	var lost *hopMember
+	for _, ms := range groups {
+		for _, mem := range ms {
+			if mem.t.BlockType != wire.BlockParity && mem.entries[0].Path == "p/1" {
+				lost = mem
+			}
+		}
+	}
+	if lost == nil {
+		t.Fatal("no frame of p/1")
+	}
+	end := lost.off + int64(lost.quanta)*4096
+	damage(t, fsys, blobFile(int(lost.blob)), lost.off, 16)
+	damage(t, fsys, blobFile(int(lost.blob)), end-wire.MasterTrailerSize, wire.MasterTrailerSize)
+	r, _ := OpenReader(fsys, nil)
+	rep, err := r.Verify(ctx)
+	r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := rep.Groups
+	if g.Unreferenced != 0 || g.Degraded != 1 || rep.Repairs.Rebuilt == 0 {
+		t.Fatalf("lost live member: %+v, repairs %+v", g, rep.Repairs)
+	}
+	// the parity of that group damaged too: the frame cannot be rebuilt,
+	// the version fails and the group is Unrecoverable, not Unreferenced
+	for _, mem := range groups[lost.t.GroupID] {
+		if mem.t.BlockType == wire.BlockParity {
+			damage(t, fsys, blobFile(int(mem.blob)), mem.off+16, 3)
+		}
+	}
+	r, _ = OpenReader(fsys, nil)
+	rep, err = r.Verify(ctx)
+	r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g = rep.Groups
+	if g.Unreferenced != 0 || g.Unrecoverable != 1 || rep.FailedCount != 1 || rep.OK() {
+		t.Fatalf("lost live member, parity damaged: %+v, failed %d", g, rep.FailedCount)
 	}
 }

@@ -70,6 +70,7 @@ func (m *hopMember) holds(p string, ver uint64) bool {
 //	'H' hash blob off     → (non-PARITY frames by hash_payload)
 //	'G' group_id blob off → (members of a parity group)
 //	'K' frame key         → group_id that rebuilt the frame once
+//	'R' group_id          → (the group rebuilt a frame a read asked for)
 type frameDir struct {
 	mu    sync.Mutex
 	end   []int64 // per blob: hop resumes here
@@ -294,6 +295,17 @@ func rebuiltKey(k blob.FrameKey) []byte {
 	return binary.BigEndian.AppendUint64(b, k.Offset)
 }
 
+// rebuiltGroupKey marks a group that rebuilt a frame some read asked for:
+// the group protects data that was read, whatever its surviving members
+// are (verify, SPEC_ADDON A7.1).
+func rebuiltGroupKey(g uint32) []byte { return append([]byte{'R'}, groupPrefix(g)...) }
+
+// servedRead reports whether group g rebuilt a frame a read asked for.
+func (d *frameDir) servedRead(g uint32) (bool, error) {
+	_, ok, err := d.tab.Get(rebuiltGroupKey(g))
+	return ok, err
+}
+
 func (d *frameDir) rebuiltAs(k blob.FrameKey) (uint32, error) {
 	v, ok, err := d.tab.Get(rebuiltKey(k))
 	if err != nil || !ok {
@@ -413,7 +425,7 @@ func (v *view) recover(p string, ver *manifest.Version, l manifest.Loc, accept f
 		}
 		if r != nil {
 			ref = r
-			return false, nil
+			return false, d.tab.Put(rebuiltGroupKey(g), nil)
 		}
 		return true, nil
 	}
